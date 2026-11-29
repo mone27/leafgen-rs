@@ -1,27 +1,20 @@
 use leafgen_rs::{
-    load_cylinders,
-    expand_leaf,
-    build_bvh
+    leaf::LeafShape,
+    qsm::{QSM},
 };
 
-
-use rs_read_trimesh::load_trimesh;
 use std::path::PathBuf;
 use std::error::Error;
 
 fn load_qsm() -> Result<(), Box<dyn Error>> {
-    let cylinders = load_cylinders("cylinders.csv")?;
-    println!("Loaded {} cylinders", cylinders.len());
-    let bvh = build_bvh(&cylinders);
-    println!("Built BVH with {} leaves", bvh.leaf_count());
+    let qsm = QSM::from_csv("cylinders.csv")?;
+    println!("Built BVH with {} leaves", qsm.bvh.leaf_count());
     Ok(())
 }
 
 fn load_leaf_mesh() -> Result<(), Box<dyn Error>> {
-    let mut leaf = load_trimesh("leaf_shape.ply", 1.)?;
-    expand_leaf(&mut leaf, 0.1);
-    leaf.to_obj_file(&PathBuf::from("expanded_leaf.obj"))?;
-    println!("Loaded leaf mesh {:?}", leaf);
+    let leaf_shape = LeafShape::from_ply(PathBuf::from("leaf_shape.ply"), 0.0005)?;
+    print!("Loaded leaf mesh with {} vertices and {} triangles", leaf_shape.mesh().vertices().len(), leaf_shape.mesh().indices().len());
     Ok(())
 }
 
