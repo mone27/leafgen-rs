@@ -11,7 +11,7 @@ use parry3d::{
 use serde::Deserialize;
 use std::{error::Error, path::Path};
 
-use super::leaf::Leaf;
+use super::leaf::{Leaf, LeafShape};
 
 #[derive(Deserialize)]
 pub struct CylinderRow {
@@ -79,17 +79,17 @@ impl QSM {
         
     }
 
-    fn leaf_intersects_cylinder(&self, leaf: &Leaf, cylinder: &PositionedCylinder) -> bool {
+    fn leaf_intersects_cylinder(&self, leaf: &Leaf, cylinder: &PositionedCylinder, leaf_shape: &LeafShape) -> bool {
         query::intersection_test(
             &leaf.position,
-            &leaf.hull,
+            &leaf.hull(leaf_shape.hull()),
             &cylinder.pose,
             &cylinder.shape
         ).unwrap().intersecting
     }
     
-    pub fn intersect(&self, leaf: Leaf) -> bool {
+    pub fn intersect(&self, leaf: Leaf, leaf_shape: &LeafShape) -> bool {
         let candidates = self.candidate_cylinders(&leaf);
-        candidates.iter().any(|c| self.leaf_intersects_cylinder(&leaf, c))
+        candidates.iter().any(|c| self.leaf_intersects_cylinder(&leaf, c, leaf_shape))
     }
 }

@@ -1,21 +1,107 @@
-
-use::parry3d::{
-    bounding_volume::Aabb,
+use ::parry3d::{
+    bounding_volume::{Aabb, BoundingVolume},
     math::{Pose, Vec3},
-    shape::{TriMesh, ConvexPolyhedron},
+    shape::{ConvexPolyhedron, TriMesh},
 };
 
+use parry3d::glamx::i32::IVec3;
+
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub struct Leaf {
-    // TODO: the hull is the same for everyone not need to restore it.
-    pub hull: ConvexPolyhedron,
     pub position: Pose,
-    // scale: f32,
+    scale: f32,
     pub aabb: Aabb,
 }
 
-pub struct LeafShape{
+impl Leaf {
+    pub fn new(position: Pose, scale: f32, hull: &ConvexPolyhedron) -> Self {
+        let scaled_hull = hull.clone().scaled(Vec3::new(scale, scale, scale)).expect("Cannot scale hull");
+        let aabb = scaled_hull.aabb(&position);
+        Leaf {
+            position,
+            scale,
+            aabb,
+        }
+    }
+    pub fn hull(&self, hull: &ConvexPolyhedron) -> ConvexPolyhedron {
+        hull.clone().scaled(Vec3::new(self.scale, self.scale, self.scale)).expect("Cannot scale hull")
+    }
+}
+
+
+/// The main acceleration structur for leaves is a grid.
+/// We assume that leaves are uniform enough that a simple grid does the acceleration job properly.
+/// For now the grid is a hashmap of cells, to support an arbitrary large grid.
+/// For simplicity the grid positions are integers.
+pub struct InsertedLeaves {
+    shape: LeafShape,
+    grid: HashMap<IVec3, Vec<Leaf>>,
+    grid_cell_size: f32,
+}
+
+impl InsertedLeaves {
+    pub fn new(cell_size: f32, shape: LeafShape) -> Self {
+        InsertedLeaves {
+            grid: HashMap::new(),
+            grid_cell_size: cell_size,
+            shape,
+        }
+    }
+
+    fn snap_to_grid(&self, position: Vec3) -> IVec3 {
+        (position / self.grid_cell_size).floor().as_ivec3()
+    }
+    fn cells_for_aabb(&self, aabb: &Aabb) -> Vec<IVec3> {
+        let min_cell = self.snap_to_grid(aabb.mins);
+        let max_cell = self.snap_to_grid(aabb.maxs);
+
+        let cells = (min_cell.x..=max_cell.x)
+            .flat_map(|x| {
+                (min_cell.y..=max_cell.y)
+                    .flat_map(move |y| (min_cell.z..=max_cell.z).map(move |z| IVec3::new(x, y, z)))
+            })
+            .collect();
+        cells
+    }
+
+    fn check_cell(&self, cell: &IVec3, leaf: &Leaf) -> bool {
+        if let Some(existing_leaves) = self.grid.get(cell) {
+            for existing_leaf in existing_leaves {
+                // First check if the AABBs intersect for acceleration
+                if !existing_leaf.aabb.intersects(&leaf.aabb) {
+                    continue; // No intersection, check the next leaf
+                }
+                let shape_intersect = parry3d::query::intersection_test(
+                    &existing_leaf.position,
+                    &existing_leaf.hull(&self.shape.hull),
+                    &leaf.position,
+                    &leaf.hull(&self.shape.hull),
+                ).unwrap().intersecting;
+                if shape_intersect {
+                    return false; // Intersection found, the new leaf cannot be inserted
+                }
+            }
+        }
+        true // No intersection found, the new leaf can be inserted
+    }
+
+    pub fn leaf_insert_or_reject(&mut self, leaf: Leaf) -> bool {
+
+        let candidate_cells = self.cells_for_aabb(&leaf.aabb);
+        let can_insert = candidate_cells.iter().all(|cell| self.check_cell(cell, &leaf));
+        if !can_insert {
+            return false; // Reject the new leaf
+        }
+
+        let grid_cell = self.snap_to_grid(leaf.aabb.center());
+        self.grid.entry(grid_cell).or_insert_with(Vec::new).push(leaf);
+        true // Successfully inserted the new leaf
+    }
+}
+
+pub struct LeafShape {
     mesh: TriMesh,
     hull: ConvexPolyhedron,
 }
@@ -23,11 +109,15 @@ pub struct LeafShape{
 impl LeafShape {
     pub fn new(mut mesh: TriMesh, expand_tolerance: f32) -> Self {
         expand_leaf(&mut mesh, expand_tolerance);
-        let hull = ConvexPolyhedron::from_convex_hull(mesh.vertices()).expect("Failed to compute convex hull for leaf mesh");
+        let hull = ConvexPolyhedron::from_convex_hull(mesh.vertices())
+            .expect("Failed to compute convex hull for leaf mesh");
         LeafShape { mesh, hull }
     }
 
-    pub fn from_ply(path: PathBuf, expand_tolerance: f32) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn from_ply(
+        path: PathBuf,
+        expand_tolerance: f32,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let mesh = rs_read_trimesh::load_trimesh(path.to_str().ok_or("invalid path")?, 1.)?;
         Ok(LeafShape::new(mesh, expand_tolerance))
     }
@@ -39,8 +129,6 @@ impl LeafShape {
     pub fn hull(&self) -> &ConvexPolyhedron {
         &self.hull
     }
-
-
 }
 
 fn vertex_centroid(mesh: &TriMesh) -> Result<Vec3, &'static str> {
@@ -67,7 +155,6 @@ pub fn expand_leaf(leaf: &mut TriMesh, tolerance: f32) {
         .collect::<Vec<Vec3>>();
     leaf.set_vertices(&expanded_vertices);
 }
-
 
 #[cfg(test)]
 mod tests {
