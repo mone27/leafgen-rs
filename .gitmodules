@@ -1,0 +1,3 @@
+[submodule "leafgen-matlab"]
+	path = leafgen-matlab
+	url = https://github.com/InverseTampere/leafgen
