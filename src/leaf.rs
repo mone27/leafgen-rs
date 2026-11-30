@@ -213,6 +213,20 @@ mod tests {
     use parry3d::math::Vec3;
     use parry3d::shape::TriMesh;
 
+    fn test_leaf_shape() -> LeafShape {
+        let mesh = TriMesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ],
+            vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        )
+        .unwrap();
+        LeafShape::new(mesh, 1.0)
+    }
+
     #[test]
     fn expand_leaf_moves_vertices_to_the_requested_radius() {
         let mut leaf = TriMesh::new(
@@ -246,5 +260,48 @@ mod tests {
     fn vertex_centroid_is_rejected_for_an_empty_mesh() {
         let mesh = TriMesh::new(Vec::new(), Vec::new());
         assert!(mesh.is_err());
+    }
+
+    #[test]
+    fn rejects_leaf_that_intersects_an_inserted_leaf() {
+        let shape = test_leaf_shape();
+        let leaf1 = Leaf::new(Pose::identity(), 1.0, shape.hull());
+        let leaf2 = Leaf::new(Pose::identity(), 1.0, shape.hull());
+        let mut inserted_leaves = InsertedLeaves::new(2.0, shape);
+
+        assert!(inserted_leaves.leaf_insert_or_reject(leaf1));
+        assert!(!inserted_leaves.leaf_insert_or_reject(leaf2));
+    }
+
+    #[test]
+    fn inserts_leaf_into_every_cell_crossed_by_its_aabb() {
+        let shape = test_leaf_shape();
+        let leaf = Leaf::new(Pose::identity(), 1.0, shape.hull());
+        let mut inserted_leaves = InsertedLeaves::new(1.0, shape);
+        let cells = inserted_leaves.cells_for_aabb(&leaf.aabb);
+
+        assert!(cells.len() > 1, "leaf AABB should cross a cell boundary");
+        assert!(inserted_leaves.leaf_insert_or_reject(leaf));
+        assert!(cells.contains(&IVec3::new(-1, 0, 0)));
+        assert!(cells.contains(&IVec3::new(0, 0, 0)));
+        for cell in cells {
+            assert_eq!(inserted_leaves.grid[&cell].len(), 1);
+        }
+    }
+
+    #[test]
+    fn inserts_non_intersecting_leaves_with_overlapping_aabbs() {
+        let shape = test_leaf_shape();
+        let leaf1 = Leaf::new(Pose::identity(), 1.0, shape.hull());
+        let leaf2 = Leaf::new(
+            Pose::from_translation(Vec3::new(0.8, 0.8, 0.8)),
+            1.0,
+            shape.hull(),
+        );
+        assert!(leaf1.aabb.intersects(&leaf2.aabb));
+
+        let mut inserted_leaves = InsertedLeaves::new(4.0, shape);
+        assert!(inserted_leaves.leaf_insert_or_reject(leaf1));
+        assert!(inserted_leaves.leaf_insert_or_reject(leaf2));
     }
 }
