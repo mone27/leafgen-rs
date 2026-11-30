@@ -139,16 +139,16 @@ impl InsertedLeaves {
     /// assert!(inserted, "Leaf should be inserted");
     /// ```
     pub fn leaf_insert_or_reject(&mut self, leaf: Leaf) -> bool {
-
-        let candidate_cells = self.cells_for_aabb(&leaf.aabb);
-        let can_insert = candidate_cells.iter().all(|cell| self.check_cell(cell, &leaf));
-        if !can_insert {
-            return false; // Reject the new leaf
+        let touching_cells = self.cells_for_aabb(&leaf.aabb);
+        let can_insert = touching_cells.iter().all(|cell| self.check_cell(cell, &leaf));
+        if can_insert {
+            touching_cells.iter().for_each(|cell| {
+                self.grid.entry(*cell).or_insert_with(Vec::new).push(leaf.clone());
+            });
+            true
+        } else {
+            false
         }
-
-        let grid_cell = self.snap_to_grid(leaf.aabb.center());
-        self.grid.entry(grid_cell).or_insert_with(Vec::new).push(leaf);
-        true // Successfully inserted the new leaf
     }
 }
 
