@@ -9,6 +9,7 @@ use parry3d::glamx::i32::IVec3;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+#[derive(Clone)]
 pub struct Leaf {
     pub position: Pose,
     scale: f32,
@@ -41,6 +42,19 @@ pub struct InsertedLeaves {
     grid_cell_size: f32,
 }
 
+/// Efficient store for inserted leaves 
+/// 
+/// The data structure needs to have two main properties:
+/// 
+/// - Fast intersection test
+/// - Fast insertion of new leaves
+/// 
+/// Since all leaves are of similar size, we use a fixed size grid as the main acceleration structure. 
+/// Each cell of the grid contains a list of leaves that are in that cell.
+/// If a leaf intersects multiple cells, it is stored in all of them. 
+/// The HashMap enables to have a infinite sparse grid.
+/// 
+/// Note: the implementation details will probably need to tuned with proper benchmarking.
 impl InsertedLeaves {
     pub fn new(cell_size: f32, shape: LeafShape) -> Self {
         InsertedLeaves {
@@ -50,9 +64,12 @@ impl InsertedLeaves {
         }
     }
 
+    /// Snap a position to the grid cell coordinates
     fn snap_to_grid(&self, position: Vec3) -> IVec3 {
         (position / self.grid_cell_size).floor().as_ivec3()
     }
+
+    /// Get all the grid cells that a given AABB intersects
     fn cells_for_aabb(&self, aabb: &Aabb) -> Vec<IVec3> {
         let min_cell = self.snap_to_grid(aabb.mins);
         let max_cell = self.snap_to_grid(aabb.maxs);
@@ -66,6 +83,11 @@ impl InsertedLeaves {
         cells
     }
 
+
+    /// Check if a new leaf can be inserted into the cell without intersecting existing leaves
+    /// 
+    /// For performance reasons it first checkes if the AABBs intersect
+    /// Only if they do, it checks the actual shape intersection.
     fn check_cell(&self, cell: &IVec3, leaf: &Leaf) -> bool {
         if let Some(existing_leaves) = self.grid.get(cell) {
             for existing_leaf in existing_leaves {
@@ -87,6 +109,35 @@ impl InsertedLeaves {
         true // No intersection found, the new leaf can be inserted
     }
 
+    /// Insert a new leaf into the grid if it does not intersect existing leaves
+    /// 
+    /// This is the main api of the data structure. 
+    /// 
+    /// # Examples
+    /// 
+    /// ```
+    /// use leafgen_rs::leaf::{InsertedLeaves, Leaf, LeafShape};
+    /// use parry3d::{
+    ///     math::{Pose, Vec3},
+    ///     shape::TriMesh,
+    /// };
+    ///
+    /// let mesh = TriMesh::new(
+    ///     vec![
+    ///         Vec3::new(0.0, 0.0, 0.0),
+    ///         Vec3::new(-0.04, 0.02, 0.0),
+    ///         Vec3::new(0.0, 0.1, 0.0),
+    ///         Vec3::new(0.04, 0.02, 0.0),
+    ///     ],
+    ///     vec![[0, 1, 2], [0, 2, 3]],
+    /// )
+    /// .unwrap();
+    /// let shape = LeafShape::new(mesh, 0.1);
+    /// let leaf = Leaf::new(Pose::identity(), 1.0, shape.hull());
+    /// let mut inserted_leaves = InsertedLeaves::new(1.0, shape);
+    /// let inserted = inserted_leaves.leaf_insert_or_reject(leaf);
+    /// assert!(inserted, "Leaf should be inserted");
+    /// ```
     pub fn leaf_insert_or_reject(&mut self, leaf: Leaf) -> bool {
 
         let candidate_cells = self.cells_for_aabb(&leaf.aabb);
