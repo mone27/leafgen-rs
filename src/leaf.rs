@@ -7,9 +7,10 @@ use ::parry3d::{
 use parry3d::glamx::i32::IVec3;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Leaf {
     pub position: Pose,
     scale: f32,
@@ -36,8 +37,9 @@ impl Leaf {
 /// We assume that leaves are uniform enough that a simple grid does the acceleration job properly.
 /// For now the grid is a hashmap of cells, to support an arbitrary large grid.
 /// For simplicity the grid positions are integers.
+#[derive(Debug)]
 pub struct InsertedLeaves {
-    shape: LeafShape,
+    pub leaf_shape: LeafShape,
     grid: HashMap<IVec3, Vec<Leaf>>,
     grid_cell_size: f32,
 }
@@ -60,7 +62,7 @@ impl InsertedLeaves {
         InsertedLeaves {
             grid: HashMap::new(),
             grid_cell_size: cell_size,
-            shape,
+            leaf_shape: shape,
         }
     }
 
@@ -97,9 +99,9 @@ impl InsertedLeaves {
                 }
                 let shape_intersect = parry3d::query::intersection_test(
                     &existing_leaf.position,
-                    &existing_leaf.hull(&self.shape.hull),
+                    &existing_leaf.hull(&self.leaf_shape.hull),
                     &leaf.position,
-                    &leaf.hull(&self.shape.hull),
+                    &leaf.hull(&self.leaf_shape.hull),
                 ).unwrap().intersecting;
                 if shape_intersect {
                     return false; // Intersection found, the new leaf cannot be inserted
@@ -107,6 +109,55 @@ impl InsertedLeaves {
             }
         }
         true // No intersection found, the new leaf can be inserted
+    }
+
+    pub fn leaf_count(&self) -> usize {
+        self.unique_leaves().count()
+    }
+
+    /// Write all inserted leaves as a single Wavefront OBJ mesh.
+    ///
+    /// Each leaf's scale and pose are applied to the source mesh. Leaves are
+    /// written once, even when their AABBs span multiple grid cells.
+    pub fn write_obj(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let file = std::fs::File::create(path)?;
+        let mut writer = BufWriter::new(file);
+        self.write_obj_to(&mut writer)?;
+        writer.flush()
+    }
+
+    fn write_obj_to(&self, writer: &mut impl Write) -> io::Result<()> {
+        let mesh = &self.leaf_shape.mesh;
+        let mut vertex_offset = 1usize;
+
+        for leaf in self.unique_leaves() {
+            for &vertex in mesh.vertices() {
+                let vertex = leaf.position.transform_point(vertex * leaf.scale);
+                writeln!(writer, "v {} {} {}", vertex.x, vertex.y, vertex.z)?;
+            }
+
+            for triangle in mesh.indices() {
+                writeln!(
+                    writer,
+                    "f {} {} {}",
+                    vertex_offset + triangle[0] as usize,
+                    vertex_offset + triangle[1] as usize,
+                    vertex_offset + triangle[2] as usize,
+                )?;
+            }
+
+            vertex_offset += mesh.vertices().len();
+        }
+
+        Ok(())
+    }
+
+    fn unique_leaves(&self) -> impl Iterator<Item = &Leaf> {
+        self.grid.iter().flat_map(move |(cell, leaves)| {
+            leaves
+                .iter()
+                .filter(move |leaf| *cell == self.snap_to_grid(leaf.aabb.mins))
+        })
     }
 
     /// Insert a new leaf into the grid if it does not intersect existing leaves
@@ -152,9 +203,11 @@ impl InsertedLeaves {
     }
 }
 
+#[derive(Debug)]
 pub struct LeafShape {
     mesh: TriMesh,
     hull: ConvexPolyhedron,
+    area: f32,
 }
 
 impl LeafShape {
@@ -162,9 +215,13 @@ impl LeafShape {
         expand_leaf(&mut mesh, expand_tolerance);
         let hull = ConvexPolyhedron::from_convex_hull(mesh.vertices())
             .expect("Failed to compute convex hull for leaf mesh");
-        LeafShape { mesh, hull }
+        let area = Self::mesh_area(&mesh);
+        LeafShape { mesh, hull, area}
     }
 
+    fn mesh_area(mesh: &TriMesh) -> f32{
+        mesh.triangles().map(|tri| tri.area()).sum()
+    }
     pub fn from_ply(
         path: PathBuf,
         expand_tolerance: f32,
@@ -180,6 +237,15 @@ impl LeafShape {
     pub fn hull(&self) -> &ConvexPolyhedron {
         &self.hull
     }
+
+    /// Scale factor to achieve a target leaf area
+    pub fn scale_for_area(&self, target_area: f32) -> f32 {
+        (target_area / self.area).sqrt()
+    }
+
+    pub fn max_leaf_size(&self) -> f32 {
+        self.hull.bounding_sphere(&Pose::identity()).radius * 2.0
+    }
 }
 
 fn vertex_centroid(mesh: &TriMesh) -> Result<Vec3, &'static str> {
@@ -191,18 +257,25 @@ fn vertex_centroid(mesh: &TriMesh) -> Result<Vec3, &'static str> {
     Ok(vertices.iter().sum::<Vec3>() / count as f32)
 }
 
-fn stretch_vertex(vertex: Vec3, center: Vec3, factor: f32) -> Vec3 {
-    let direction = (vertex - center).normalize();
-    center + direction * factor
+fn stretch_vertex(vertex: Vec3, center: Vec3, tolerance: f32) -> Vec3 {
+    let offset = vertex - center;
+    let distance = offset.length();
+    if distance == 0.0 {
+        return vertex;
+    }
+    center + offset / distance * (distance + tolerance)
 }
 
+/// Expand a leaf around its centroid while keeping the mesh origin fixed.
+/// Leaf meshes should place the petiole at that origin.
 pub fn expand_leaf(leaf: &mut TriMesh, tolerance: f32) {
     // TODO: if all vertices lie in the same plane there is no buffering on dimension. Should add a check for that.
     let center = vertex_centroid(&leaf).expect("Invalid mesh with no vertices");
+    let expanded_origin = stretch_vertex(Vec3::ZERO, center, tolerance);
     let expanded_vertices = leaf
         .vertices()
         .iter()
-        .map(|&v| stretch_vertex(v, center, tolerance))
+        .map(|&v| stretch_vertex(v, center, tolerance) - expanded_origin)
         .collect::<Vec<Vec3>>();
     leaf.set_vertices(&expanded_vertices);
 }
@@ -228,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn expand_leaf_moves_vertices_to_the_requested_radius() {
+    fn expand_leaf_adds_tolerance_to_each_vertex_radius() {
         let mut leaf = TriMesh::new(
             vec![
                 Vec3::new(-1.0, -1.0, 0.0),
@@ -240,20 +313,39 @@ mod tests {
         )
         .unwrap();
 
-        let center = vertex_centroid(&leaf).unwrap();
-        println!("Leaf center: {:?}", center);
+        let original_distances: Vec<_> = leaf
+            .vertices()
+            .iter()
+            .map(|vertex| (*vertex - Vec3::ZERO).length())
+            .collect();
 
         let tolerance = 2.0;
         expand_leaf(&mut leaf, tolerance);
 
-        println!("Expanded leaf vertices: {:?}", leaf.vertices());
-
-        for vertex in leaf.vertices() {
+        for (vertex, original_distance) in leaf.vertices().iter().zip(original_distances) {
             assert!(
-                (vertex.length() - tolerance).abs() < 1e-5,
-                "vertex {vertex:?} should be at radius {tolerance}"
+                (vertex.length() - original_distance - tolerance).abs() < 1e-5,
+                "vertex {vertex:?} should move outward by {tolerance}"
             );
         }
+    }
+
+    #[test]
+    fn expand_leaf_keeps_a_petiole_vertex_at_the_origin() {
+        let mut leaf = TriMesh::new(
+            vec![
+                Vec3::ZERO,
+                Vec3::new(-0.04, 0.02, 0.0),
+                Vec3::new(0.0, 0.1, 0.0),
+                Vec3::new(0.04, 0.02, 0.0),
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        )
+        .unwrap();
+
+        expand_leaf(&mut leaf, 0.0005);
+
+        assert!(leaf.vertices()[0].length() < 1e-6);
     }
 
     #[test]
@@ -303,5 +395,37 @@ mod tests {
         let mut inserted_leaves = InsertedLeaves::new(4.0, shape);
         assert!(inserted_leaves.leaf_insert_or_reject(leaf1));
         assert!(inserted_leaves.leaf_insert_or_reject(leaf2));
+    }
+
+    #[test]
+    fn writes_each_inserted_leaf_once_with_transformed_vertices() {
+        let shape = test_leaf_shape();
+        let vertex_count = shape.mesh().vertices().len();
+        let face_count = shape.mesh().indices().len();
+        let first_vertex = shape.mesh().vertices()[0] * 2.0 + Vec3::new(5.0, 0.0, 0.0);
+        let leaf1 = Leaf::new(Pose::identity(), 1.0, shape.hull());
+        let leaf2 = Leaf::new(
+            Pose::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+            2.0,
+            shape.hull(),
+        );
+        let mut inserted_leaves = InsertedLeaves::new(1.0, shape);
+
+        assert!(inserted_leaves.leaf_insert_or_reject(leaf1));
+        assert!(inserted_leaves.leaf_insert_or_reject(leaf2));
+
+        let mut obj = Vec::new();
+        inserted_leaves.write_obj_to(&mut obj).unwrap();
+        let obj = String::from_utf8(obj).unwrap();
+        let vertices = obj.lines().filter(|line| line.starts_with("v ")).count();
+        let faces = obj.lines().filter(|line| line.starts_with("f ")).count();
+
+        assert_eq!(inserted_leaves.leaf_count(), 2);
+        assert_eq!(vertices, vertex_count * 2);
+        assert_eq!(faces, face_count * 2);
+        assert!(obj.lines().any(|line| line.starts_with("f 5 ")));
+
+        let expected = format!("v {} {} {}", first_vertex.x, first_vertex.y, first_vertex.z);
+        assert!(obj.lines().any(|line| line == expected));
     }
 }

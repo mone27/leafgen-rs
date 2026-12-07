@@ -6,5 +6,6 @@ edition = "2024"
 [dependencies]
 csv = "1.4.0"
 parry3d = { version = "0.31.1", features = ["wavefront"] }
+rand = "0.10.4"
 rs-read-trimesh = {version = "2.1.1", features = ["parry_31"], default-features = false}
 serde = { version = "1.0.229", features = ["serde_derive"] }
