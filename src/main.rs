@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let qsm = load_qsm()?;
     // qsm.write_obj("qsm_509.obj")?;
     let leaf_shape = load_leaf_mesh()?;
-    let ins_leaves = fill_qsm(&qsm, leaf_shape, 100.0);
+    let ins_leaves = fill_qsm(&qsm, leaf_shape, 60.0);
     println!("Inserted {} leaves", ins_leaves.leaf_count());
     // ins_leaves.write_obj("generated_leaves_509.obj")?;
     ins_leaves.write_obj("generated_leaves.obj")?;
