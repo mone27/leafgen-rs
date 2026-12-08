@@ -56,7 +56,12 @@ impl QSM {
         let cylinders = rows
             .iter()
             .map(|row| {
-                let axis = Vec3::new(row.ax, row.ay, row.az).normalize();   
+                let axis = Vec3::new(row.ax, row.ay, row.az);
+                let axis = if axis == Vec3::ZERO {
+                    Vec3::Y
+                } else {
+                    axis.normalize()
+                };
                 let start = Vec3::new(row.x, row.y, row.z);
                 let center = start + axis * (row.length * 0.5);
 
@@ -185,5 +190,48 @@ mod tests {
         assert_eq!(faces, 4 * CYLINDER_MESH_SEGMENTS);
         assert!(obj.lines().any(|line| line == "v 2.5 2 4"));
         assert!(obj.lines().any(|line| line == "v 2.5 4 4"));
+    }
+
+    #[test]
+    fn builds_bvh_for_cylinder_with_zero_axis() {
+        let rows = [
+            CylinderRow {
+                x: 1.0,
+                y: 2.0,
+                z: 3.0,
+                ax: 0.0,
+                ay: 0.0,
+                az: 0.0,
+                length: 1e-6,
+                radius: 0.0012,
+            },
+            CylinderRow {
+                x: 2.0,
+                y: 2.0,
+                z: 3.0,
+                ax: 1.0,
+                ay: 0.0,
+                az: 0.0,
+                length: 1.0,
+                radius: 0.1,
+            },
+            CylinderRow {
+                x: 3.0,
+                y: 2.0,
+                z: 3.0,
+                ax: 1.0,
+                ay: 0.0,
+                az: 0.0,
+                length: 1.0,
+                radius: 0.1,
+            },
+        ];
+        let qsm = QSM::from_cylinder_rows(&rows);
+
+        assert_eq!(qsm.bvh.leaf_count(), 3);
+        assert_eq!(
+            qsm.cylinders[0].pose.transform_point(Vec3::ZERO),
+            Vec3::new(1.0, 2.0 + 0.5e-6, 3.0)
+        );
     }
 }
