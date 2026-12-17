@@ -1,6 +1,7 @@
 //! A module that provides intersection check for a leaf (or actually any shape) against the cylinders in the QSM.
 //! It uses BHV for accelerations.
 
+use csv::Position;
 use parry3d::{
     math::{Pose, Rot3, Vec3},
     partitioning::{Bvh, BvhBuildStrategy},
@@ -35,6 +36,24 @@ pub struct PositionedCylinder {
     pub shape: Cylinder,
 }
 
+impl PositionedCylinder {
+    pub fn new(x: f32, y: f32, z: f32, ax: f32, ay: f32, az: f32, length: f32, radius: f32) -> Self {
+        let axis = Vec3::new(ax, ay, az);
+        let axis = if axis == Vec3::ZERO {
+            Vec3::Y
+        } else {
+            axis.normalize()
+        };
+        let start = Vec3::new(x, y, z);
+        let center = start + axis * (length * 0.5);
+
+        PositionedCylinder {
+            pose: Pose::from_parts(center, Rot3::from_rotation_arc(Vec3::Y, axis)),
+            shape: Cylinder::new(length * 0.5, radius),
+        }
+    }
+}
+
 pub struct QSM {
     pub cylinders: Vec<PositionedCylinder>,
     pub bvh: Bvh,
@@ -56,19 +75,9 @@ impl QSM {
         let cylinders = rows
             .iter()
             .map(|row| {
-                let axis = Vec3::new(row.ax, row.ay, row.az);
-                let axis = if axis == Vec3::ZERO {
-                    Vec3::Y
-                } else {
-                    axis.normalize()
-                };
-                let start = Vec3::new(row.x, row.y, row.z);
-                let center = start + axis * (row.length * 0.5);
-
-                PositionedCylinder {
-                    pose: Pose::from_parts(center, Rot3::from_rotation_arc(Vec3::Y, axis)),
-                    shape: Cylinder::new(row.length * 0.5, row.radius),
-                }
+                PositionedCylinder::new(
+                    row.x, row.y, row.z, row.ax, row.ay, row.az, row.length, row.radius,
+                )
             })
             .collect::<Vec<_>>();
         QSM::new(cylinders)
